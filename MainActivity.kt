@@ -1,7 +1,9 @@
 package com.example.photocleaner
 
 import android.Manifest
+import android.app.Activity
 import android.content.ContentUris
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -9,23 +11,16 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
+import android.view.View
 import android.widget.*
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
-import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.InputStream
 import kotlin.math.abs
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : Activity() {
 
     private var referenceHash: LongArray? = null
     private val matchedUris = mutableListOf<Uri>()
-    private var isScanning = false
+    @Volatile private var isScanning = false
 
     private lateinit var tvStatus: TextView
     private lateinit var progressBar: ProgressBar
@@ -36,32 +31,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvThreshold: TextView
     private lateinit var etFolderFilter: EditText
 
-    private val pickImageLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        uri?.let {
-            lifecycleScope.launch(Dispatchers.IO) {
-                val hash = computeImageFingerprint(it)
-                withContext(Dispatchers.Main) {
-                    if (hash != null) {
-                        referenceHash = hash
-                        tvStatus.text = "تم تحديد الصورة المرجعية بنجاح. جاهز للفحص."
-                        btnScan.isEnabled = true
-                    } else {
-                        tvStatus.text = "فشل في قراءة الصورة المرجعية!"
-                    }
-                }
-            }
-        }
-    }
-
-    private val requestPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { permissions ->
-        if (permissions.values.all { it }) {
-            startSafeScan()
-        } else {
-            Toast.makeText(this, "يجب منح صلاحية الوصول للصور للبدء", Toast.LENGTH_SHORT).show()
-        }
-    }
+    private val PICK_IMAGE_CODE = 101
+    private val PERMISSION_CODE = 102
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -82,7 +53,10 @@ class MainActivity : AppCompatActivity() {
 
         btnSelectRef = Button(this).apply {
             text = "اختيار الصورة المرجعية (النمط)"
-            setOnClickListener { pickImageLauncher.launch("image/*") }
+            setOnClickListener {
+                val intent = Intent(Intent.ACTION_GET_CONTENT).apply { type = "image/*" }
+                startActivityForResult(intent, PICK_IMAGE_CODE)
+            }
         }
 
         etFolderFilter = EditText(this).apply {
@@ -107,7 +81,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            visibility = ProgressBar.GONE
+            visibility = View.GONE
             setPadding(0, 20, 0, 20)
         }
 
@@ -135,17 +109,49 @@ class MainActivity : AppCompatActivity() {
         setContentView(layout)
     }
 
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == PICK_IMAGE_CODE && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            tvStatus.text = "جاري تحليل الصورة المرجعية..."
+            Thread {
+                val hash = computeImageFingerprint(uri)
+                runOnUiThread {
+                    if (hash != null) {
+                        referenceHash = hash
+                        tvStatus.text = "تم تحديد الصورة المرجعية بنجاح. جاهز للفحص."
+                        btnScan.isEnabled = true
+                    } else {
+                        tvStatus.text = "فشل في قراءة الصورة المرجعية!"
+                    }
+                }
+            }.start()
+        }
+    }
+
     private fun checkPermissionsAndScan() {
-        val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val perms = if (Build.VERSION.SDK_INT >= 33) {
             arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
         } else {
             arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
         }
 
-        if (perms.all { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED }) {
+        if (Build.VERSION.SDK_INT >= 23) {
+            val missing = perms.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+            if (missing.isNotEmpty()) {
+                requestPermissions(missing.toTypedArray(), PERMISSION_CODE)
+                return
+            }
+        }
+        startSafeScan()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == PERMISSION_CODE && grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
             startSafeScan()
         } else {
-            requestPermissionLauncher.launch(perms)
+            Toast.makeText(this, "يجب منح صلاحية الوصول للصور للبدء", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -155,23 +161,23 @@ class MainActivity : AppCompatActivity() {
         matchedUris.clear()
         btnScan.isEnabled = false
         btnDelete.isEnabled = false
-        progressBar.visibility = ProgressBar.VISIBLE
+        progressBar.visibility = View.VISIBLE
 
         val targetSimilarity = seekThreshold.progress
         val folderFilter = etFolderFilter.text.toString().trim()
 
-        lifecycleScope.launch(Dispatchers.IO) {
+        Thread {
             val allImageUris = queryAllImages(folderFilter)
             val total = allImageUris.size
 
-            withContext(Dispatchers.Main) {
+            runOnUiThread {
                 progressBar.max = total
                 progressBar.progress = 0
                 tvStatus.text = "جاري فحص $total صورة بأمان..."
             }
 
             for ((index, uri) in allImageUris.withIndex()) {
-                if (!isActive) break
+                if (isFinishing || isDestroyed) break
 
                 try {
                     val currentHash = computeImageFingerprint(uri)
@@ -181,28 +187,25 @@ class MainActivity : AppCompatActivity() {
                             matchedUris.add(uri)
                         }
                     }
-                } catch (e: Exception) {
-                    // تجاهل الصور التالفة لمنع توقف التطبيق
-                }
+                } catch (_: Exception) {}
 
-                // تحديث الشاشة كل 15 صورة لمنع تجميد الواجهة
                 if (index % 15 == 0 || index == total - 1) {
-                    withContext(Dispatchers.Main) {
+                    runOnUiThread {
                         progressBar.progress = index + 1
                         tvStatus.text = "تم فحص ${index + 1} من $total | المطابق: ${matchedUris.size}"
                     }
                 }
             }
 
-            withContext(Dispatchers.Main) {
+            runOnUiThread {
                 isScanning = false
                 btnScan.isEnabled = true
-                progressBar.visibility = ProgressBar.GONE
+                progressBar.visibility = View.GONE
                 btnDelete.text = "حذف الصور المطابقة (${matchedUris.size})"
                 btnDelete.isEnabled = matchedUris.isNotEmpty()
                 tvStatus.text = "اكتمل الفحص! تم العثور على ${matchedUris.size} صورة مطابقة."
             }
-        }
+        }.start()
     }
 
     private fun queryAllImages(folderFilter: String): List<Uri> {
@@ -267,10 +270,10 @@ class MainActivity : AppCompatActivity() {
             tinyBitmap.recycle()
             return fingerprint
 
-        } catch (e: OutOfMemoryError) {
+        } catch (_: OutOfMemoryError) {
             System.gc()
             return null
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             return null
         } finally {
             try { inputStream?.close() } catch (_: Exception) {}
@@ -288,23 +291,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun deleteMatchedImages() {
-        lifecycleScope.launch(Dispatchers.IO) {
+        Thread {
             var deletedCount = 0
             for (uri in matchedUris) {
                 try {
                     if (contentResolver.delete(uri, null, null) > 0) {
                         deletedCount++
                     }
-                } catch (e: Exception) {
-                    // تجاهل الملفات المحمية بصلاحيات النظام
-                }
+                } catch (_: Exception) {}
             }
-            withContext(Dispatchers.Main) {
-                Toast.makeText(this@MainActivity, "تم حذف $deletedCount صورة", Toast.LENGTH_LONG).show()
+            runOnUiThread {
+                Toast.makeText(this, "تم حذف $deletedCount صورة", Toast.LENGTH_LONG).show()
                 matchedUris.clear()
                 btnDelete.text = "حذف الصور المطابقة (0)"
                 btnDelete.isEnabled = false
             }
-        }
+        }.start()
     }
 }
