@@ -1,4 +1,4 @@
-package com.example.photocleaner
+package com.custom.photocleaner
 
 import android.Manifest
 import android.app.Activity
