@@ -203,15 +203,20 @@ class MainActivity : Activity() {
                 progressBar.visibility = View.GONE
                 btnDelete.text = "حذف الصور المطابقة (${matchedUris.size})"
                 btnDelete.isEnabled = matchedUris.isNotEmpty()
-                tvStatus.text = "اكتمل الفحص! تم العثور على ${matchedUris.size} صورة مطابقة."
+                tvStatus.text = "اكتمل فحص $total صورة! المطابق: ${matchedUris.size}"
             }
         }.start()
     }
 
     private fun queryAllImages(folderFilter: String): List<Uri> {
         val uris = mutableListOf<Uri>()
-        val projection = arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DATA)
-        val selection = if (folderFilter.isNotEmpty()) "${MediaStore.Images.Media.DATA} LIKE ?" else null
+        val pathColumn = if (Build.VERSION.SDK_INT >= 29) {
+            MediaStore.Images.Media.RELATIVE_PATH
+        } else {
+            MediaStore.Images.Media.DATA
+        }
+        val projection = arrayOf(MediaStore.Images.Media._ID, pathColumn)
+        val selection = if (folderFilter.isNotEmpty()) "$pathColumn LIKE ?" else null
         val selectionArgs = if (folderFilter.isNotEmpty()) arrayOf("%$folderFilter%") else null
 
         contentResolver.query(
