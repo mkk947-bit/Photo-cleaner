@@ -24,6 +24,10 @@ jobs:
           mkdir -p app/src/main/java/com/custom/photocleaner
           cp MainActivity.kt app/src/main/java/com/custom/photocleaner/MainActivity.kt
 
+          cat << 'EOF' > gradle.properties
+          android.useAndroidX=true
+          EOF
+
           cat << 'EOF' > settings.gradle
           pluginManagement {
               repositories {
@@ -33,6 +37,7 @@ jobs:
               }
           }
           dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
               repositories {
                   google()
                   mavenCentral()
@@ -44,8 +49,8 @@ jobs:
 
           cat << 'EOF' > build.gradle
           plugins {
-              id 'com.android.application' version '8.2.2' apply false
-              id 'org.jetbrains.kotlin.android' version '1.9.22' apply false
+              id 'com.android.application' version '8.7.3' apply false
+              id 'org.jetbrains.kotlin.android' version '2.0.21' apply false
           }
           EOF
 
@@ -56,11 +61,11 @@ jobs:
           }
           android {
               namespace 'com.custom.photocleaner'
-              compileSdk 34
+              compileSdk 35
               defaultConfig {
                   applicationId "com.custom.photocleaner"
                   minSdk 24
-                  targetSdk 34
+                  targetSdk 35
                   versionCode 1
                   versionName "1.0"
               }
@@ -72,14 +77,12 @@ jobs:
                   jvmTarget = '17'
               }
           }
-          dependencies {
-              implementation "org.jetbrains.kotlin:kotlin-stdlib:1.9.22"
-          }
           EOF
 
-          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          NS_URL="http://schemas.android.com/apk/res/android"
+          cat << EOF > app/src/main/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://android.com">
+          <manifest xmlns:android="$NS_URL">
               <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
               <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
               <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
@@ -100,7 +103,7 @@ jobs:
           EOF
 
       - name: Build APK with Gradle
-        run: gradle assembleDebug
+        run: gradle assembleDebug --stacktrace
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
